@@ -40,13 +40,6 @@ globals:
     restore_value: false
     initial_value: ''
 
-esphome:
-  # The NWS fetch uses ESPHome's json::parse_json helper, which is compiled
-  # against ArduinoJson. Pin the version the HA ESPHome build expects so the
-  # parse_json lambdas below compile there as well as in CI.
-  libraries:
-    - ArduinoJson@6.21.5
-
 esp32:
   board: esp32-s3-devkitc-1
   framework:
@@ -280,7 +273,6 @@ script:
                     auto props = root["properties"];
                     id(nws_forecast_url) = std::string(props["forecast"].as<const char *>());
                     id(nws_griddata_url) = std::string(props["forecastGridData"].as<const char *>());
-                    return true;
                   });
               - script.execute: wx_fetch_forecast
 
@@ -296,7 +288,7 @@ script:
               - lambda: |-
                   json::parse_json(body, [&](JsonObject root) {
                     auto periods = root["properties"]["periods"].as<JsonArray>();
-                    if (periods.size() == 0) return false;
+                    if (periods.size() == 0) return;
                     auto p = periods[0];
                     id(wx_temp).publish_state(p["temperature"].as<float>());
                     std::string sf = std::string(p["shortForecast"].as<const char *>());
@@ -306,7 +298,7 @@ script:
                     if (lower.find("sunny") != std::string::npos ||
                         lower.find("clear") != std::string::npos) {
                       cond = id(sntp_time).now().is_valid() &&
-                             (id(sntp_time).now().hour < 7 || id(sntp_time).now().hour >= 19)
+                             !id(sntp_time).now().is_daytime()
                         ? "clear-night" : "sunny";
                     } else if (lower.find("partly") != std::string::npos) {
                       cond = "partlycloudy";
@@ -385,7 +377,6 @@ script:
                         break;
                       }
                     }
-                    return true;
                   });
               # Step 4: redraw the panel with fresh data.
               - component.update: epaper
