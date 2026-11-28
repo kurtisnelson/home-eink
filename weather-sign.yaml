@@ -30,8 +30,6 @@ substitutions:
   # decimal latitude/longitude (e.g. 37.7749, -122.4194).
   latitude: "37.7749"
   longitude: "-122.4194"
-  # Contact string sent in the NWS User-Agent header (NWS requires it).
-  nws_user_agent: "weather-sign/1.0 (you@example.com)"
 
 esphome:
   name: ${name}
@@ -78,6 +76,18 @@ interval:
   # and redraw the panel.
   - interval: 30min
     then:
+      - script.execute: wx_fetch
+
+wifi:
+  # Wait for WiFi to connect before the first fetch. The interval alone does
+  # not guarantee the radio is up - the first fetch could fire before WiFi
+  # associates, causing "invalid host" / client init failures.
+  on_connect:
+    then:
+      - wait_until:
+          condition:
+            lambda: return id(sntp_time).now().is_valid();
+          timeout: 15s
       - script.execute: wx_fetch
 
 binary_sensor:

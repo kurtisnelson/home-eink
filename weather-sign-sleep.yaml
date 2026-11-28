@@ -41,8 +41,6 @@ substitutions:
   # decimal latitude/longitude (e.g. 37.7749, -122.4194).
   latitude: "37.7749"
   longitude: "-122.4194"
-  # Contact string sent in the NWS User-Agent header (NWS requires it).
-  nws_user_agent: "weather-sign/1.0 (you@example.com)"
   # How long the device stays asleep between refreshes.
   sleep_interval: 1h
   # How long the device stays awake after a wake-up before it is allowed to
@@ -110,7 +108,7 @@ deep_sleep:
         number: GPIO3
         inverted: true
         mode: INPUT_PULLUP
-        # Same physical button as the binary_sensor below: waking the device
+        # Same physical button as the binary sensor below: waking the device
         # and refreshing it are deliberately the same GPIO.
         allow_other_uses: true
   # Do not go to sleep while the button is still held down, otherwise a stuck

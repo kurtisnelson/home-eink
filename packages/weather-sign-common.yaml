@@ -17,17 +17,15 @@
 #   ${wifi_power_save_mode}        - none | light | high
 #   ${latitude}                    - decimal latitude of the sign (for NWS points lookup)
 #   ${longitude}                   - decimal longitude of the sign (for NWS points lookup)
-#   ${nws_user_agent}              - contact string for the NWS User-Agent header,
-#                                    e.g. "weather-sign/1.0 (your@email.com)"
 #
 # Secrets the including device file MUST provide (used through !secret below):
 #   wifi_ssid, wifi_password, weather_sign__encryption_key,
-#   weather_sign__ota_password
+#   weather_sign__ota_password, nws_user_agent
 #
 # Weather data comes directly from the U.S. National Weather Service API
 # (api.weather.gov), queried by the device itself - not from Home Assistant.
 # The device does a points lookup for ${latitude},${longitude}, then reads the
-# forecast and griddata endpoints. Home Assistant is not involved in fetching.
+# forecast and forecast/hourly endpoints. Home Assistant is not involved in fetching.
 
 globals:
   # URLs discovered by the NWS points lookup; filled at runtime by wx_fetch.
@@ -35,17 +33,15 @@ globals:
     type: std::string
     restore_value: false
     initial_value: ''
-  - id: nws_griddata_url
+  - id: nws_forecast_hourly_url
     type: std::string
     restore_value: false
     initial_value: ''
 
 esphome:
-  # The NWS fetch uses ESPHome's json::parse_json helper, which is compiled
-  # against ArduinoJson. Pin the version the HA ESPHome build expects so the
-  # parse_json lambdas below compile there as well as in CI.
-  libraries:
-    - ArduinoJson@6.21.5
+  # Use ESPHome's default ArduinoJson version (v7 in 2026.10+).
+  # The json::parse_json helper works with the ESPHome-bundled version.
+  # No pinning needed - ESPHome manages this internally.
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -91,9 +87,12 @@ captive_portal:
 http_request:
   id: nws_http
   # NWS requires a descriptive User-Agent with contact info.
-  useragent: ${nws_user_agent}
+  useragent: !secret nws_user_agent
   timeout: 15s
   verify_ssl: true
+  # Default response buffer for NWS responses (forecast ~3-8KB, hourly ~5-15KB)
+  max_response_buffer_size: 16384
+  max_response_headers_size: 4096
 
 
 debug:
@@ -251,16 +250,14 @@ sensor:
     accuracy_decimals: 0
     update_interval: 60s
     lambda: |-
-      const float v = id(batt_v).state;
-      if (isnan(v)) return NAN;
+      float v = id(batt_v).state;
+      if (v <= 3.30f) return 0.0f;
+      if (v >= 4.15f) return 100.0f;
       return (v - 3.30f) / (4.15f - 3.30f) * 100.0f;
-    filters:
-      - clamp:
-          min_value: 0
-          max_value: 100
+
 script:
   # Fetches weather from the U.S. National Weather Service (api.weather.gov).
-  # Chain (run on device): points lookup -> forecast -> griddata -> redraw.
+  # Chain (run on device): points lookup -> forecast -> forecast/hourly -> redraw.
   # Each step publishes its data and triggers the next step via script.execute.
   - id: wx_fetch
     then:
@@ -268,29 +265,31 @@ script:
 
   - id: wx_fetch_points
     then:
-      # Step 1: NWS points lookup to discover the forecast + griddata URLs.
+      # Step 1: NWS points lookup to discover the forecast + forecast/hourly URLs.
       - http_request.get:
-          url: !lambda |
-            return std::string("https://api.weather.gov/points/") + "${latitude}" + "," + "${longitude}";
+          url: !lambda |-
+            return std::string("https://api.weather.gov/points/") + std::string("${latitude}") + "," + std::string("${longitude}");
           capture_response: true
+          # Points response is small (<2KB), default buffer is fine
           on_response:
             then:
               - lambda: |-
                   json::parse_json(body, [&](JsonObject root) {
                     auto props = root["properties"];
                     id(nws_forecast_url) = std::string(props["forecast"].as<const char *>());
-                    id(nws_griddata_url) = std::string(props["forecastGridData"].as<const char *>());
+                    id(nws_forecast_hourly_url) = std::string(props["forecastHourly"].as<const char *>());
                     return true;
                   });
               - script.execute: wx_fetch_forecast
 
   - id: wx_fetch_forecast
     then:
-      # Step 2: forecast endpoint -> temperature, condition, wind.
+      # Step 2: forecast endpoint -> temperature, condition, wind, forecast periods.
       - http_request.get:
-          url: !lambda |
+          url: !lambda |-
             return id(nws_forecast_url).c_str();
           capture_response: true
+          max_response_buffer_size: 16384
           on_response:
             then:
               - lambda: |-
@@ -362,26 +361,26 @@ script:
                       else if (i == 2) id(fcst_2).publish_state(out);
                       else if (i == 3) id(fcst_3).publish_state(out);
                     }
+                    return true;
                   });
               - script.execute: wx_fetch_humidity
 
   - id: wx_fetch_humidity
     then:
-      # Step 3: griddata endpoint -> relative humidity.
+      # Step 3: forecast/hourly endpoint -> relative humidity (first period).
       - http_request.get:
-          url: !lambda |
-            return id(nws_griddata_url).c_str();
+          url: !lambda |-
+            return id(nws_forecast_hourly_url).c_str();
           capture_response: true
+          max_response_buffer_size: 16384
           on_response:
             then:
               - lambda: |-
                   json::parse_json(body, [&](JsonObject root) {
-                    auto props = root["properties"];
-                    auto rh = props["relativeHumidity"];
-                    auto values = rh["values"].as<JsonArray>();
-                    for (auto v : values) {
-                      if (!v["value"].isNull()) {
-                        id(wx_humidity).publish_state(v["value"].as<float>());
+                    auto periods = root["properties"]["periods"].as<JsonArray>();
+                    for (auto p : periods) {
+                      if (!p["relativeHumidity"].isNull()) {
+                        id(wx_humidity).publish_state(p["relativeHumidity"].as<float>());
                         break;
                       }
                     }
